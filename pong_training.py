@@ -4,128 +4,132 @@ import matplotlib.pyplot as plt
 import time
 import sys
 
-def train_ai_vs_ai(num_games=500, show_progress=True):
+def train_ai_vs_ai(agent, num_games=500, show_progress=True):
     game = SimplePong()
     
-    # CREAR DOS AGENTES SEPARADOS para competencia real
-    agent_left = QLearningAgent(learning_rate=0.1, discount_factor=0.95, epsilon=1.0)
-    agent_right = QLearningAgent(learning_rate=0.1, discount_factor=0.95, epsilon=1.0)
-    
-    total_rewards = []
+    print("PONG ENTRENAMIENTO")
+    print(f"Grid: {game.height}x{game.width}")
+    print(f"Partidas: {num_games}")
+    print("-" * 40)
+    game_rewards = []
     win_rates = []
     epsilon_history = []
     
     start_time = time.time()
     
-    wins_left = 0
-    wins_right = 0
-    
     for game_num in range(num_games):
         game.reset()
+        game_reward = 0
         moves = 0
         max_moves = 100
         
-        # Inicializar variables para el estado anterior
-        prev_state_left = None
-        prev_action_left = None
-        prev_state_right = None
-        prev_action_right = None
+        states_left = []
+        actions_left = []
+        rewards_left = []
+        states_right = []
+        actions_right = []
+        rewards_right = []
         
         while moves < max_moves:
             state_left = game.get_state_for_player("left")
             state_right = game.get_state_for_player("right")
             
-            # Cada agente toma su propia decisión
-            action_left = agent_left.choose_action(state_left, training=True)
-            action_right = agent_right.choose_action(state_right, training=True)
+            action_left = agent.choose_action(state_left, training=True)
+            action_right = agent.choose_action(state_right, training=True)
+            
+            states_left.append(state_left)
+            actions_left.append(action_left)
+            states_right.append(state_right)
+            actions_right.append(action_right)
             
             _, reward_left, reward_right, done = game.step(action_left, action_right)
             
-            # Cada agente aprende de su propia experiencia
-            if moves > 0:  # No hay estado anterior en el primer movimiento
-                agent_left.update_q_table(prev_state_left, prev_action_left, reward_left, state_left)
-                agent_right.update_q_table(prev_state_right, prev_action_right, reward_right, state_right)
-            
-            prev_state_left = state_left
-            prev_action_left = action_left
-            prev_state_right = state_right
-            prev_action_right = action_right
+            rewards_left.append(reward_left)
+            rewards_right.append(reward_right)
+            game_reward += reward_left
             
             moves += 1
             
             if done:
-                if game.score_left > game.score_right:
-                    wins_left += 1
-                else:
-                    wins_right += 1
                 break
         
-        # Decaimiento de epsilon para ambos agentes
-        agent_left.decay_epsilon()
-        agent_right.decay_epsilon()
+        for i in range(len(states_left)):
+            next_state_left = states_left[i+1] if i+1 < len(states_left) else None
+            next_state_right = states_right[i+1] if i+1 < len(states_right) else None
+            
+            agent.update_q_table(states_left[i], actions_left[i], rewards_left[i], next_state_left)
+            agent.update_q_table(states_right[i], actions_right[i], rewards_right[i], next_state_right)
         
-        # Calcular estadísticas
-        total_games = game_num + 1
-        win_rate = (wins_left / total_games) * 100
-        total_rewards.append(wins_left - wins_right)  # Diferencia de puntuación
-        win_rates.append(win_rate)
-        epsilon_history.append(agent_left.epsilon)  # Usar epsilon del agente izquierdo
+        agent.games_played += 1
+        if len(rewards_left) > 0:
+            final_reward = rewards_left[-1]
+            if final_reward > 0:
+                agent.points_won += 1
+            elif final_reward < 0:
+                agent.points_lost += 1
+        
+        agent.decay_epsilon()
+        
+        game_rewards.append(game_reward)
+        stats = agent.get_stats()
+        win_rates.append(stats['win_rate'])
+        epsilon_history.append(agent.epsilon)
         
         if show_progress and (game_num + 1) % 50 == 0:
-            elapsed = time.time() - start_time
-            states_explored = len(agent_left.q_table) + len(agent_right.q_table)
-            print(f"Partida {game_num + 1}/{num_games} - Win: {win_rate:.1f}% - Estados: {states_explored} - Tiempo: {elapsed:.1f}s")
+            elapsed_time = time.time() - start_time
+            print(f"Partida {game_num + 1}/{num_games} - "
+                  f"Win: {stats['win_rate']:.1f}% - "
+                  f"Estados: {stats['q_table_size']} - "
+                  f"Tiempo: {elapsed_time:.1f}s")
     
-    # Guardar solo el agente izquierdo (el que medimos)
-    agent_left.save_agent("pong_agent_trained.pkl")
-    print("Agente guardado en pong_agent_trained.pkl")
+    agent.save_agent("pong_agent_trained.pkl")
     
-    elapsed_time = time.time() - start_time
     print("\nEntrenamiento completado!")
-    print(f"Partidas: {num_games}")
-    print(f"Win rate final: {win_rate:.1f}%")
-    print(f"Agente izquierdo - Estados: {len(agent_left.q_table)}")
-    print(f"Agente derecho - Estados: {len(agent_right.q_table)}")
-    print(f"Tiempo: {elapsed_time:.1f}s")
+    final_stats = agent.get_stats()
+    total_time = time.time() - start_time
     
-    plot_training_results(total_rewards, win_rates, epsilon_history)
-    show_q_table_examples(agent_left)
+    print(f"Partidas: {final_stats['games_played']}")
+    print(f"Win rate: {final_stats['win_rate']:.1f}%") 
+    print(f"Estados: {final_stats['q_table_size']}")
+    print(f"Tiempo: {total_time:.1f}s")
     
-    return agent_left
+    return game_rewards, win_rates, epsilon_history
 
-def plot_training_results(rewards, win_rates, epsilon_history, avg_q_values=None, episode_lengths=None):
-    plt.figure(figsize=(12, 5))
+def plot_training_results(rewards, win_rates, epsilon_history):
+    plt.figure(figsize=(15, 5))
     
-    # Solo dos gráficos: Win Rate y Epsilon
-    plt.subplot(1, 2, 1)
-    plt.plot(win_rates, 'b-', alpha=0.8, linewidth=2)
-    if len(win_rates) >= 20:
-        window = min(20, len(win_rates)//4)
+    plt.subplot(1, 3, 1)
+    plt.plot(win_rates, color='blue', alpha=0.7)
+    if len(win_rates) >= 50:
+        window = 50
         moving_avg = [np.mean(win_rates[max(0, i-window):i+1]) for i in range(len(win_rates))]
-        plt.plot(moving_avg, 'r-', linewidth=3, label='Media movil')
-        plt.legend()
-    plt.title('Tasa de Victoria', fontsize=14)
-    plt.xlabel('Episodio')
+        plt.plot(moving_avg, color='red', linewidth=2)
+    plt.title('Win Rate')
+    plt.xlabel('Partida')
     plt.ylabel('Win Rate (%)')
     plt.grid(True, alpha=0.3)
     plt.ylim(0, 100)
     
-    plt.subplot(1, 2, 2)
-    plt.plot(epsilon_history, 'orange', linewidth=2)
-    plt.title('Decaimiento de Epsilon', fontsize=14)
-    plt.xlabel('Episodio')
-    plt.ylabel('Epsilon (Exploracion)')
+    plt.subplot(1, 3, 2)
+    plt.hist(rewards, bins=20, alpha=0.7, color='green', edgecolor='black')
+    plt.title('Recompensas')
+    plt.xlabel('Recompensa')
+    plt.ylabel('Frecuencia')
+    plt.grid(True, alpha=0.3)
+    
+    plt.subplot(1, 3, 3)
+    plt.plot(epsilon_history, color='orange', linewidth=2)
+    plt.title('Epsilon')
+    plt.xlabel('Partida')
+    plt.ylabel('Epsilon')
     plt.grid(True, alpha=0.3)
     plt.ylim(0, 1)
     
     plt.tight_layout()
-    plt.savefig('pong_training_results.png', dpi=150, bbox_inches='tight')
+    plt.savefig('pong_training_results.png', dpi=300, bbox_inches='tight')
     plt.show()
     
-    print("\nResultados finales:")
-    print(f"Win rate: {win_rates[-1]:.1f}%")
-    print(f"Epsilon final: {epsilon_history[-1]:.3f}")
-    print(f"Estados explorados: {len(set(rewards)) if rewards else 0}")
+    print("Gráficos guardados")
 
 def show_q_table_examples(agent, num_examples=3):
     print("\nEstrategias aprendidas:")
@@ -142,24 +146,45 @@ def show_q_table_examples(agent, num_examples=3):
         print(f"Estado {i+1}: {action_names[best_action]} (Q={q_values[best_action]:.2f})")
 
 def main(num_games=500):
-    print(f"Iniciando entrenamiento con {num_games} episodios...")
-    print("-" * 40)
     print("Iniciando entrenamiento...")
     
-    train_ai_vs_ai(
+    learning_rate = 0.1
+    discount_factor = 0.95
+    epsilon_start = 1.0
+    
+    agent = QLearningAgent(
+        learning_rate=learning_rate,
+        discount_factor=discount_factor,
+        epsilon=epsilon_start
+    )
+    
+    print(f"Learning rate: {agent.lr}")
+    print(f"Discount: {agent.gamma}")
+    print(f"Epsilon: {agent.epsilon}")
+    print()
+    
+    rewards, win_rates, epsilon_history = train_ai_vs_ai(
+        agent, 
         num_games=num_games,
         show_progress=True
     )
     
+    plot_training_results(rewards, win_rates, epsilon_history)
+    show_q_table_examples(agent)
+    
     print("\nListo para jugar!")
 
 if __name__ == "__main__":
-    num_games = 500
+    # Obtener número de partidas desde línea de comandos
+    num_games = 500  # default
     if len(sys.argv) > 1:
         try:
             num_games = int(sys.argv[1])
+            print(f"Entrenando con {num_games} partidas (desde parámetro)")
         except ValueError:
-            print("Error: El número de partidas debe ser un entero")
-            sys.exit(1)
+            print("Parámetro inválido, usando 500 partidas por defecto")
+    else:
+        print("Usando 500 partidas por defecto")
+        print("Uso: python pong_training.py [número_de_partidas]")
     
     main(num_games) 
