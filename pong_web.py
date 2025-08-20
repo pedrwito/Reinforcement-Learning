@@ -62,13 +62,13 @@ def initialize_session_state():
         st.session_state.max_games = 5
         st.session_state.game_history = []
         
-
+    if 'keyboard_action' not in st.session_state:
+        st.session_state.keyboard_action = 0  # Para capturar teclas
         
-    if 'game_started' not in st.session_state:
-        st.session_state.game_started = False
-        
-    if 'last_update_time' not in st.session_state:
-        st.session_state.last_update_time = 0
+    # Timer para acción automática de la IA
+    if 'last_user_action_time' not in st.session_state:
+        st.session_state.last_user_action_time = time.time()
+        st.session_state.ai_auto_action_delay = 0.2  # 200ms
 
 def load_agent():
     agent_files = [
@@ -84,7 +84,65 @@ def load_agent():
     
     return QLearningAgent(epsilon=0.1)
 
-
+def keyboard_listener():
+    """Componente JavaScript para capturar teclas"""
+    keyboard_js = """
+    <script>
+    let lastAction = 0;
+    
+    document.addEventListener('keydown', function(event) {
+        let action = 0; // Default: stay
+        
+        switch(event.key) {
+            case 'ArrowUp':
+            case 'w':
+            case 'W':
+                action = 1; // UP
+                event.preventDefault();
+                break;
+            case 'ArrowDown':
+            case 's':
+            case 'S':
+                action = 2; // DOWN
+                event.preventDefault();
+                break;
+            case ' ':
+                action = 0; // STAY
+                event.preventDefault();
+                break;
+        }
+        
+        if (action !== lastAction) {
+            lastAction = action;
+            // Enviar acción a Streamlit
+            window.parent.postMessage({
+                type: 'streamlit:setComponentValue',
+                value: action
+            }, '*');
+        }
+    });
+    
+    document.addEventListener('keyup', function(event) {
+        if (['ArrowUp', 'ArrowDown', 'w', 'W', 's', 'S'].includes(event.key)) {
+            lastAction = 0;
+            window.parent.postMessage({
+                type: 'streamlit:setComponentValue', 
+                value: 0
+            }, '*');
+        }
+    });
+    
+    // Hacer el documento focuseable
+    document.body.tabIndex = 0;
+    document.body.focus();
+    </script>
+    
+    <div style="height: 1px; opacity: 0;">
+        Controles de teclado activos - Usa ↑↓ o WS para moverte
+    </div>
+    """
+    
+    return components.html(keyboard_js, height=1)
 
 def create_game_visualization(game):
     fig, ax = plt.subplots(figsize=(12, 6))
@@ -168,84 +226,77 @@ def main():
     </div>
     """, unsafe_allow_html=True)
     
-    # Sistema de controles simplificado
-    keyboard_action = 0  # Por defecto STAY
+    # Activar listener de teclado
+    keyboard_action = keyboard_listener()
     
     # Sidebar con controles
     with st.sidebar:
         st.header("🎮 Controles del Juego")
         
-        # Estado del juego
-        if st.session_state.game_started:
-            st.success("🎮 JUEGO EN CURSO")
-        else:
-            st.info("⏸️ JUEGO PAUSADO")
-        
-        # Solo modo botones para simplicidad
-        st.markdown("**🕹️ Controles del Juego**")
-        
-        # Control del juego
-        st.markdown("---")
-        st.subheader("🎮 Control del Juego")
-        
-        col_start, col_pause, col_reset = st.columns(3)
-        
-        with col_start:
-            if st.button("🚀 START", use_container_width=True, disabled=st.session_state.game_started):
-                st.session_state.game_started = True
-                st.session_state.last_update_time = time.time()
-                st.rerun()
-        
-        with col_pause:
-            if st.button("⏸️ PAUSE", use_container_width=True, disabled=not st.session_state.game_started):
-                st.session_state.game_started = False
-                st.rerun()
-        
-        with col_reset:
-            if st.button("🔄 RESET", use_container_width=True):
-                st.session_state.game = SimplePong()
-                st.session_state.game_started = False
-                st.session_state.human_wins = 0
-                st.session_state.ai_wins = 0
-                st.session_state.current_game = 0
-                st.rerun()
-        
-        # Estado del juego
-        if st.session_state.game_started:
-            st.success("🎮 JUEGO EN MARCHA")
-        else:
-            st.info("⏸️ JUEGO PAUSADO - Presiona START para comenzar")
+        # Información del agente
+        if st.session_state.agent:
+            stats = st.session_state.agent.get_stats()
+            st.markdown(f"""
+            <div class="stats-box">
+                <h4>🤖 Estado de la IA</h4>
+                <p><strong>Estados aprendidos:</strong> {stats['q_table_size']:,}</p>
+                <p><strong>Partidas jugadas:</strong> {stats['games_played']}</p>
+                <p><strong>Win rate:</strong> {stats['win_rate']:.1f}%</p>
+            </div>
+            """, unsafe_allow_html=True)
         
         st.markdown("---")
         
-        # Controles simplificados
+        # Controles de acción
         human_action = 0  # Por defecto: stay
         
-        st.info("No hacer clic = QUIETO en el medio")
+        st.subheader("🕹️ Tu movimiento:")
         
         col1, col2, col3 = st.columns(3)
         
         with col1:
-            move_up = st.button("⬆️ ARRIBA", use_container_width=True, disabled=not st.session_state.game_started)
+            move_up = st.button("⬆️ ARRIBA", use_container_width=True)
         
         with col2:
-            stay = st.button("⏸️ QUIETO", use_container_width=True, disabled=not st.session_state.game_started)
+            stay = st.button("⏸️ QUIETO", use_container_width=True)
         
         with col3:
-            move_down = st.button("⬇️ ABAJO", use_container_width=True, disabled=not st.session_state.game_started)
+            move_down = st.button("⬇️ ABAJO", use_container_width=True)
         
-        # Determinar acción
+        # Determinar acción de botones
         if move_up:
             human_action = 1
         elif move_down:
             human_action = 2
-        elif stay:
-            human_action = 0
         
         st.markdown("---")
         
-        # Solo botón esencial de IA vs IA
-        auto_play = st.checkbox("🤖 Modo automático (IA vs IA)", disabled=not st.session_state.game_started)
+        # Botones de control del juego
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            if st.button("🔄 REINICIAR JUEGO", use_container_width=True):
+                st.session_state.game.reset()
+                st.session_state.human_wins = 0
+                st.session_state.ai_wins = 0
+                st.session_state.current_game = 0
+                st.session_state.game_history = []
+                st.rerun()
+        
+        with col2:
+            if st.button("🎲 NUEVA PARTIDA", use_container_width=True):
+                st.session_state.game.reset()
+                st.rerun()
+        
+        # Configuración
+        st.markdown("---")
+        st.subheader("⚙️ Configuración")
+        
+        st.session_state.max_games = st.slider(
+            "Partidas por torneo:", 1, 10, st.session_state.max_games
+        )
+        
+        auto_play = st.checkbox("🤖 Modo automático (IA vs IA)")
     
     # Área principal del juego
     col1, col2 = st.columns([2, 1])
@@ -255,7 +306,16 @@ def main():
         game_container = st.container()
         
         with game_container:
-            # Solo mostrar el juego sin marcadores redundantes
+            # Marcador
+            st.markdown(f"""
+            <div class="score-display">
+                👤 HUMANO {st.session_state.human_wins} - {st.session_state.ai_wins} IA 🤖
+            </div>
+            """, unsafe_allow_html=True)
+            
+            st.markdown(f"**Partida:** {st.session_state.current_game}/{st.session_state.max_games}")
+            
+            # Crear y mostrar visualización
             fig = create_game_visualization(st.session_state.game)
             st.pyplot(fig, use_container_width=True)
             plt.close(fig)  # Cerrar figura para liberar memoria
@@ -266,7 +326,7 @@ def main():
         
         # Progreso del torneo
         if st.session_state.max_games > 0:
-            progress = min(1.0, st.session_state.current_game / st.session_state.max_games)
+            progress = min(st.session_state.current_game / st.session_state.max_games, 1.0)
             st.progress(progress)
         
         # Historial de partidas
@@ -281,31 +341,44 @@ def main():
         st.write(f"**Tu paleta:** {st.session_state.game.paddle_left}")
         st.write(f"**Paleta IA:** {st.session_state.game.paddle_right}")
         
-        # Indicador de acción actual
-        if human_action == 1:
-            st.success("⬆️ MOVIENDO ARRIBA")
-        elif human_action == 2:
-            st.error("⬇️ MOVIENDO ABAJO")
-        elif human_action == 0 and st.session_state.game_started:
-            st.info("⏸️ QUIETO")
+        # Información de la próxima acción
+        if human_action != 0:
+            action_names = ["QUIETO", "ARRIBA", "ABAJO"]
+            st.info(f"🎯 Próxima acción: **{action_names[human_action]}**")
     
-    # Lógica del juego automático
+    # Lógica del juego
+    should_play = False
+    user_took_action = False
+    
+    # Asegurar que human_action sea un entero válido
+    if not isinstance(human_action, int) or human_action < 0 or human_action > 2:
+        human_action = 0  # Default a QUIETO
+    
+    # Solo modo botones ahora
+    should_play = move_up or move_down or stay or auto_play
+    user_took_action = move_up or move_down or stay
+    
+    # Si el usuario tomó una acción, reiniciar el timer
+    if user_took_action:
+        st.session_state.last_user_action_time = time.time()
+    
+    # Timer automático: si NO es modo IA vs IA y han pasado 200ms sin acción del usuario
     current_time = time.time()
-    time_since_last_update = current_time - st.session_state.last_update_time
+    time_since_last_action = current_time - st.session_state.last_user_action_time
     
-    # El juego se actualiza automáticamente cada 200ms cuando está iniciado (más rápido)
-    should_update_game = (st.session_state.game_started and time_since_last_update >= 0.2)
+    # Solo activar el timer automático si NO está en modo IA vs IA
+    if not auto_play and time_since_last_action >= st.session_state.ai_auto_action_delay and not user_took_action:
+        should_play = True
+        human_action = 0  # El usuario queda quieto
+        st.session_state.last_user_action_time = current_time  # Reiniciar timer
     
-    if should_update_game:
+    if should_play:
         # En modo automático, la IA juega ambos lados
         if auto_play:
             human_action = st.session_state.agent.choose_action(
                 st.session_state.game.get_state_for_player("left"), 
                 training=False
             )
-        
-        # Actualizar tiempo
-        st.session_state.last_update_time = current_time
         
         # Jugar turno
         done, reward_human, reward_ai = play_turn(
@@ -360,29 +433,39 @@ def main():
         # Refrescar la página para mostrar cambios
         st.rerun()
     
-    # Auto-refresh cuando el juego está en marcha
-    if st.session_state.game_started:
-        time.sleep(0.1)  # Refresh cada 100ms (más fluido)
-        st.rerun()
-    
     # Instrucciones
     with st.expander("📖 Instrucciones"):
         st.markdown("""
         ### 🎮 Cómo jugar:
         
-        1. **START:** Presiona el botón 🚀 START para iniciar el juego
-        2. **Objetivo:** Evita que la pelota pase por tu lado
-        3. **Controles:** 
-           - **Haz clic** en ARRIBA/ABAJO/QUIETO para mover tu paleta
-           - **No hacer nada = QUIETO** (la paleta se queda en el medio)
-        4. **Automático:** La pelota se mueve sola cada 200ms 
-        5. **IA vs IA:** Activa el modo automático para ver la IA jugar sola
+        1. **Objetivo:** Evita que la pelota pase por tu lado
+        2. **Controles:** 
+           - **Modo Teclado:** Usa ↑↓ o W/S (¡recomendado!)
+           - **Modo Botones:** Haz clic en ARRIBA/ABAJO/QUIETO
+        3. **Puntuación:** Ganas un punto cuando la pelota pasa por el lado de la IA
+        4. **Torneo:** Juega el número de partidas configurado
+        
+        ### ⌨️ Controles de Teclado:
+        
+        - **↑ o W:** Mover paleta hacia arriba
+        - **↓ o S:** Mover paleta hacia abajo
+        - **Espacio:** Mantener paleta quieta
+        - **Mantener presionado:** Movimiento continuo
         
         ### 🤖 Sobre la IA:
         
-        - La IA fue entrenada con **Q-Learning** jugando contra sí misma
-        - Aprende estrategias óptimas basadas en la experiencia
-        - Se adapta y mejora mientras juegas contra ella
+        - La IA fue entrenada con **Q-Learning** por 500 partidas
+        - Aprende estrategias basadas en la posición de la pelota y paletas
+        - Puede **aprender de tus movimientos** para mejorar
+        
+        ### Características:
+        
+        - Grid discreto grande y dinámico
+        - Paletas de 3 posiciones para mejor control
+        - Física de ángulos realista
+        - Tiempo real con actualizaciones instantáneas
+        - Estadísticas en vivo y historial
+        - Modo automático para ver IA vs IA
         """)
 
 if __name__ == "__main__":
